@@ -302,6 +302,13 @@ details.more .actions { margin-top: 6px; }
 .tip[data-tip=""] { display: none; }
 .drop .tip { z-index: 2; }
 #ptcmax { justify-self: start; }
+.toplinks { display: flex; align-items: center; gap: 8px; }
+.guidelink { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+  color: var(--ink); font-size: 13px; text-decoration: none; }
+.guidelink::before { content: "?"; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-right: 6px; border-radius: 50%;
+  border: 1px solid var(--muted); color: var(--muted); font-size: 10px; font-weight: 700; }
+.guidelink:hover, .guidelink:focus-visible { border-color: var(--accent-text); color: var(--accent-text); }
+.foot a { color: var(--accent-text); }
 
 /* ---------- color schemes (picked in the header, remembered in this browser) ---------- */
 :root[data-scheme="crimson"] {
@@ -362,6 +369,8 @@ details.more .actions { margin-top: 6px; }
   <header>
     <div class="titlerow">
       <h1>Tap Sticker Sheet Generator</h1>
+      <div class="toplinks">
+      <a class="guidelink" href="https://github.com/jchestnut/tap-sticker-generator#readme" target="_blank" rel="noopener">Guide</a>
       <details class="schemes" id="schemes">
         <summary aria-label="Theme"><span class="sw-dot"></span> Theme</summary>
         <div class="schememenu" role="group" aria-label="Theme">
@@ -372,6 +381,7 @@ details.more .actions { margin-top: 6px; }
           <button type="button" data-scheme="daylight" aria-pressed="false"><span class="sw" style="--a:#3f4fd8;--b:#eef0fb"></span>Daylight</button>
         </div>
       </details>
+      </div>
     </div>
     <p>Drop a supplier PDF or sticker image, then download the sheet PDF for Tagify and the cut lines for Cricut. Files stay on your computer.</p>
   </header>
@@ -623,6 +633,7 @@ details.more .actions { margin-top: 6px; }
 
 <footer class="foot">
   <p>Your files are processed on your own device and never uploaded. <button class="linkbtn" id="offline" type="button">Download this tool to use offline</button> <span id="offlinemsg" role="status" aria-live="polite"></span></p>
+  <p><a href="https://github.com/jchestnut/tap-sticker-generator#readme" target="_blank" rel="noopener">How to use it: step-by-step guide</a></p>
   <p>Made by Jamie Chestnut</p>
 </footer>
 
