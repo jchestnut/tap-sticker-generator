@@ -472,6 +472,10 @@ details.more .actions { margin-top: 6px; }
               <input type="number" id="sgap" min="0" step="any" value="0"></div>
           </div>
           <div class="check">
+            <input type="checkbox" id="gang" checked>
+            <label for="gang">Straight-line cuts for rectangles <i class="tip" tabindex="0" data-tip="When a sticker is a plain rectangle (UPC labels, square or rectangle stickers), they are placed edge to edge and the cut file is a few long horizontal and vertical lines across the sheet instead of a box around every sticker. Fewer cuts, much faster. Bleed is kept around the outside of the block; inside, neighbours share each cut line.">i</i></label>
+          </div>
+          <div class="check">
             <input type="checkbox" id="persheet">
             <label for="persheet">One sheet per file <i class="tip" tabindex="0" data-tip="Each sticker file fills its own sheet instead of being mixed onto one. The sheet preview shows the selected sticker. Download all sheets saves a ZIP with a folder per sticker, holding its sheet PDF (Tagify name) and cut SVG.">i</i></label>
           </div>
@@ -2349,9 +2353,10 @@ const SUP = (() => {
     if (d.die) o.shapeMask = d.die.mask;
     const res = SB.computeBleed(d.rgba, d.w, d.h, o);
     const loops = SB.cutPath(res.cut, res.width, res.height, {});
+    const rectBox = maskRect(res.cut, res.width, res.height); // measured now, before the mask is freed
     res.cut = null; res.shape = null; // not needed again; free the memory
     delete o.shapeMask;
-    const val = { res, loops, o, bb, tileCv: null, foot: null, name: d.name };
+    const val = { res, loops, o, bb, tileCv: null, foot: null, name: d.name, rectBox };
     d.cache = { sig, val };
     return val;
   }
@@ -2486,7 +2491,7 @@ const SUP = (() => {
     const mmv = (id) => Math.max(0, toMm(num(id, 0)));
     return {
       paper: $("paper").value, orientation: $("orient").value,
-      arrangement: $("arr").value, rotation: $("rot").value,
+      arrangement: $("arr").value, rotation: $("rot").value, gang: $("gang").checked,
       marginMm: mmv("smargin"), gapMm: mmv("sgap"),
       cap: parseInt($("sdpi").value, 10) || 300,
       align: $("salign").checked,
@@ -2575,7 +2580,107 @@ const SUP = (() => {
       g.drawImage(t, -p.tw / 2, -p.th / 2);
       g.restore();
     }
+    // Straight-line (gang) layout: stickers touch, so each one is drawn again clipped to its own cell, which
+    // keeps a neighbour's bleed from covering it. The bleed drawn above stays only around the outside.
+    if (geo.gang) {
+      for (const p of geo.tiles) {
+        const t = scaled.get(p.item);
+        g.save(); g.translate(p.cx, p.cy); g.rotate(p.angle);
+        g.beginPath(); g.rect(-geo.gang.cw / 2, -geo.gang.ch / 2, geo.gang.cw, geo.gang.ch); g.clip();
+        g.drawImage(t, -p.tw / 2, -p.th / 2);
+        g.restore();
+      }
+    }
     return c;
+  }
+
+  /* Is this sticker's cut a plain rectangle? Its cut fills its bounding box and all four corners are square.
+     Returns {wMm, hMm} of the cut rectangle, or null. */
+  /* The cut mask's box, if the cut is a plain rectangle: it fills its bounding box and all four corners are square. */
+  function maskRect(c, W, H) {
+    let x0 = W, y0 = H, x1 = -1, y1 = -1, n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0, i = y * W; x < W; x++, i++) if (c[i]) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return null;
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, k = 4, at = (x, y) => c[y * W + x];
+    const square = w > 3 * k && h > 3 * k && at(x0 + k, y0 + k) && at(x1 - k, y0 + k) && at(x0 + k, y1 - k) && at(x1 - k, y1 - k);
+    return square && n / (w * h) >= 0.985 ? { w, h } : null;
+  }
+  function rectCut(r, d) {
+    if (r.rectCut !== undefined) return r.rectCut;
+    const { o } = r, box = r.rectBox;
+    let out = null;
+    if (box) {
+      const w = box.w, h = box.h;
+      {
+        // neighbours share each cut line, so the inset is not needed: use the full artwork rectangle
+        const ins = 2 * (o.insetPx || 0);
+        out = { wMm: ((w + ins) / o.dpi) * 25.4, hMm: ((h + ins) / o.dpi) * 25.4 };
+        // a rectangle die line or trim box gives the exact size
+        if (d && d.die && (d.die.kind === "rect" || (d.die.kind === "pdf" && d.die.info.cands[d.die.ci].kind === "trim"))) {
+          const sc = d.heightMm / d.die.hMm; out = { wMm: d.die.wMm * sc, hMm: d.die.hMm * sc };
+        }
+      }
+    }
+    r.rectCut = out;
+    return out;
+  }
+  /* Lay rectangle stickers edge to edge: the most that fit in the area with the bleed around the outside only.
+     Returns a layout like layoutSheet's, plus gang {cwMm, chMm, cols, rows}. */
+  function gangLayout(area, marginMm, bleedMm, cutW, cutH, copies, allow90) {
+    const aw = area.w - 2 * marginMm - 2 * bleedMm, ah = area.h - 2 * marginMm - 2 * bleedMm;
+    let best = null;
+    for (const rot of allow90 ? [false, true] : [false]) {
+      const cw = rot ? cutH : cutW, ch = rot ? cutW : cutH;
+      const cols = Math.floor((aw + 1e-6) / cw), rows = Math.floor((ah + 1e-6) / ch);
+      const cap = Math.max(0, cols) * Math.max(0, rows);
+      if (!best || cap > best.cap) best = { rot, cw, ch, cols, rows, cap };
+    }
+    if (!best || best.cap < 1) return { fits: false, count: 0, placements: [] };
+    const count = copies > 0 ? Math.min(copies, best.cap) : best.cap;
+    const usedRows = Math.ceil(count / best.cols), usedCols = Math.min(best.cols, count);
+    const bw = usedCols * best.cw, bh = usedRows * best.ch;
+    const x0 = (area.w - bw) / 2, y0 = (area.h - bh) / 2; // centred in the area
+    const placements = [];
+    for (let i = 0; i < count; i++) {
+      const r = Math.floor(i / best.cols), cI = i % best.cols;
+      placements.push({ cxMm: x0 + (cI + 0.5) * best.cw, cyMm: y0 + (r + 0.5) * best.ch, angle: best.rot ? 90 : 0, item: 0 });
+    }
+    return { fits: true, count, capacity: best.cap, capped: copies > 0 && copies > best.cap, placements, cols: best.cols, rows: usedRows,
+             gang: { cwMm: best.cw, chMm: best.ch, rot: best.rot, x0Mm: x0, y0Mm: y0 } };
+  }
+  /* Straight-line layout: swap each sticker's outline for the shared lines, and tell drawSheet the cell size. */
+  function gangGeo(geo, L, dpi) {
+    if (!L.gang) return;
+    const k = dpi / 25.4, g = L.gang;
+    geo.gang = { cw: (g.rot ? g.chMm : g.cwMm) * k, ch: (g.rot ? g.cwMm : g.chMm) * k };
+    geo.paths = gangLines(L, dpi);
+  }
+  /* The cut lines of a straight-line layout: every cell edge, joined into the longest straight lines, each
+     carried 0.5 mm past its ends so corners separate cleanly. In sheet pixels. */
+  function gangLines(L, dpi) {
+    const k = dpi / 25.4, g = L.gang, over = 0.5 * k, H = new Map(), V = new Map();
+    const add = (m, key, a, b) => { const kk = +key.toFixed(3); if (!m.has(kk)) m.set(kk, []); m.get(kk).push([a, b]); };
+    for (const p of L.placements) {
+      const x0 = (p.cxMm - g.cwMm / 2) * k, x1 = (p.cxMm + g.cwMm / 2) * k, y0 = (p.cyMm - g.chMm / 2) * k, y1 = (p.cyMm + g.chMm / 2) * k;
+      add(H, y0, x0, x1); add(H, y1, x0, x1); add(V, x0, y0, y1); add(V, x1, y0, y1);
+    }
+    const merged = (m) => {
+      const out = [];
+      for (const [at, segs] of m) {
+        segs.sort((a, b) => a[0] - b[0]);
+        let cur = segs[0].slice();
+        for (let i = 1; i < segs.length; i++) {
+          if (segs[i][0] <= cur[1] + 0.01) cur[1] = Math.max(cur[1], segs[i][1]);
+          else { out.push([at, cur[0], cur[1]]); cur = segs[i].slice(); }
+        }
+        out.push([at, cur[0], cur[1]]);
+      }
+      return out;
+    };
+    const f = (v) => v.toFixed(2), paths = [];
+    for (const [y, a, b] of merged(H)) paths.push("M" + f(a - over) + "," + f(y) + "L" + f(b + over) + "," + f(y));
+    for (const [x, a, b] of merged(V)) paths.push("M" + f(x) + "," + f(a - over) + "L" + f(x) + "," + f(b + over));
+    return paths;
   }
 
   /* printed outline of one sticker (artwork + bleed, holes filled) at a coarse resolution, for nesting */
@@ -2653,7 +2758,14 @@ const SUP = (() => {
       const so = sheetOpts(), page = SB.PAPER[so.paper];
       let L, nestedNoGain = false, cellTxt = "";
 
-      if (!multi) {
+      const rc = !multi && so.gang ? rectCut(entries[0].r, entries[0].d) : null;
+      if (rc) {
+        const area = so.ptc ? so.ptcArea : page;
+        const bleedMm = entries[0].r.o.bleedMm != null ? entries[0].r.o.bleedMm : (entries[0].r.res.bleedPx / entries[0].r.o.dpi) * 25.4;
+        L = gangLayout(area, so.marginMm, bleedMm, rc.wMm, rc.hMm, entries[0].want, /^(90|45|15)$/.test(so.rotation));
+        L.orientation = "portrait"; L.pageWMm = area.w; L.pageHMm = area.h; L.paperName = page.name;
+        cellTxt = unit() === "in" ? fmt(rc.wMm / 25.4, 3) + " × " + fmt(rc.hMm / 25.4, 3) + " in" : fmt(rc.wMm, 1) + " × " + fmt(rc.hMm, 1) + " mm";
+      } else if (!multi) {
         const cellW = tiles[0].wMm, cellH = tiles[0].hMm, copies = entries[0].want;
         cellTxt = unit() === "in" ? fmt(cellW / 25.4, 3) + " × " + fmt(cellH / 25.4, 3) + " in" : fmt(cellW, 1) + " × " + fmt(cellH, 1) + " mm";
         const grid = SB.layoutSheet({ paper: so.paper, orientation: so.ptc ? "portrait" : so.orientation, marginMm: so.marginMm, gapMm: so.gapMm, cellWMm: cellW, cellHMm: cellH, copies,
@@ -2705,14 +2817,17 @@ const SUP = (() => {
         if (short.length) info.className = "sheetinfo warn";
       } else {
         const plural = L.count === 1 ? "" : "s";
-        if (L.nested) {
+        if (L.gang) {
+          msg = L.count + " sticker" + plural + " (" + L.cols + " × " + L.rows + ") edge to edge on " + L.paperName + (L.gang.rot ? ", turned 90°" : "") +
+            ". Straight-line cuts: " + gangLines(L, 300).length + " lines instead of " + L.count + " shapes. Each is " + cellTxt + "; bleed only around the outside.";
+        } else if (L.nested) {
           const rotated = L.placements.filter((p) => p.angle % 360 !== 0).length;
           msg = L.count + " sticker" + plural + " nested on " + L.paperName + ", " + L.orientation + ". A plain grid fits " + L.gridCount + "." + (rotated ? " " + rotated + " rotated." : "");
         } else {
           msg = L.count + " sticker" + plural + " (" + L.cols + " × " + L.rows + ") on " + L.paperName + ", " + L.orientation + "." +
             (nestedNoGain ? " Nesting found no better fit than a grid." : "");
         }
-        msg += " Each takes " + cellTxt + " with bleed." + (L.capped ? " Only " + L.capacity + " fit, so the copies are capped." : "");
+        if (!L.gang) msg += " Each takes " + cellTxt + " with bleed." + (L.capped ? " Only " + L.capacity + " fit, so the copies are capped." : "");
       }
       if (solo && state.designs.length > 1) msg = "Sheet " + (state.designs.indexOf(solo) + 1) + " of " + state.designs.length + " (" + solo.name + "): " + msg;
       if (L.ptc) msg += " With Print Then Cut marks; stickers fill the " + (unit() === "in" ? fmt(L.pageWMm / 25.4, 3) + " × " + fmt(L.pageHMm / 25.4, 3) + " in" : fmt(L.pageWMm, 1) + " × " + fmt(L.pageHMm, 1) + " mm") + " sticker area.";
@@ -2722,6 +2837,7 @@ const SUP = (() => {
       state.layout = L; state.entries = entries; state.tiles = tiles;
       const pdpi = 900 / (Math.max(L.ptc ? L.paperWMm : L.pageWMm, L.ptc ? L.paperHMm : L.pageHMm) / 25.4);
       const geo = SB.sheetGeometryMulti(L, entries.map((e, i) => ({ tile: tiles[i].tile, dpi: e.r.o.dpi, loops: e.r.loops })), pdpi);
+      gangGeo(geo, L, pdpi);
       const pageCv = L.ptc ? composePtc(geo, L, pdpi, entries) : drawSheet(geo, true, entries);
       cv.width = pageCv.width; cv.height = pageCv.height;
       cv.getContext("2d").drawImage(pageCv, 0, 0);
@@ -2809,6 +2925,7 @@ const SUP = (() => {
       const so = sheetOpts();
       const sheetDpi = Math.min(Math.max(...entries.map((e) => e.r.o.dpi)), so.cap);
       const geo = SB.sheetGeometryMulti(L, entries.map((e, i) => ({ tile: tiles[i].tile, dpi: e.r.o.dpi, loops: e.r.loops })), sheetDpi);
+      gangGeo(geo, L, sheetDpi);
       const slug = (entries.length === 1 ? entries[0].d.name : "stickers") + "_sheet-" + L.paperName.toLowerCase();
       // With Print Then Cut marks the cut files cover only the sticker area; the border cut (if on) sets their size
       const outline = { outline: $("pageoutline").checked && !(L.ptc && L.border), border: !!(L.ptc && L.border) };
@@ -2959,7 +3076,7 @@ const SUP = (() => {
     sheetTimer = setTimeout(renderSheet, 200);
   }
   for (const id of ["smargin", "sgap"]) $(id).addEventListener("input", sheetSoon);
-  for (const id of ["paper", "orient", "sdpi", "arr", "rot", "salign", "persheet"]) $(id).addEventListener("change", sheetSoon);
+  for (const id of ["paper", "orient", "sdpi", "arr", "rot", "salign", "persheet", "gang"]) $(id).addEventListener("change", sheetSoon);
   $("persheet").addEventListener("change", enableButtons);
   $("sd-all").addEventListener("click", downloadAll);
   $("ptc").addEventListener("change", () => { if ($("ptc").checked && !(num("ptcw", 0) > 0)) setPtcMax(); ptcHint(); sheetSoon(); });
