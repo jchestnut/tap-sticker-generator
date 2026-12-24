@@ -656,7 +656,7 @@ details.more .actions { margin-top: 6px; }
   <p>Your files are processed on your own device and never uploaded. <button class="linkbtn" id="offline" type="button">Download this tool to use offline</button> <span id="offlinemsg" role="status" aria-live="polite"></span></p>
   <p><a href="https://github.com/jchestnut/tap-sticker-generator#readme" target="_blank" rel="noopener">How to use it: step-by-step guide</a></p>
   <p>Made by Jamie Chestnut</p>
-  <span class="ver" title="Version of this tool">v1.9 · Dec 24, 2026</span>
+  <span class="ver" title="Version of this tool">v1.11 · Dec 24, 2026</span>
 </footer>
 
 <!-- PDF.js 4.10.38 by Mozilla (Apache License 2.0), used to read supplier PDFs. Loaded only when a PDF is added. -->
@@ -3241,6 +3241,15 @@ const SUP = (() => {
     e.setUint32(12, csize, true); e.setUint32(16, off, true);
     return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: "application/zip" });
   }
+  /* Two cut files are the same when they match apart from rounding: every number within 0.5 px (0.04 mm at 300 dpi). */
+  function sameCut(a, b) {
+    if (a === b) return true;
+    const re = /-?\d+(?:\.\d+)?/g;
+    if (a.replace(re, "#") !== b.replace(re, "#")) return false;
+    const na = a.match(re) || [], nb = b.match(re) || [];
+    for (let i = 0; i < na.length; i++) if (Math.abs(na[i] - nb[i]) > 0.5) return false;
+    return true;
+  }
   async function downloadAll() {
     if (!state.dl || !state.designs.length) return;
     const btn = $("sd-all"); btn.disabled = true;
@@ -3255,13 +3264,13 @@ const SUP = (() => {
         await renderSheet();
         if (!state.layout || !state.layout.fits) { problems.push(d.name); continue; }
         built++;
-        // all files in one folder: the PDF keeps the Tagify name pattern with the sticker's name in front
+        // all files in one folder: the Tagify name with the sheet number before ".pdf" (…@Fixed@1.pdf, …@Fixed@2.pdf)
         const pdf = await buildSheetFile("pdf");
-        if (pdf) files.push({ name: uniq(safe(d.name) + TAGIFY_PDF_NAME.slice(TAGIFY_PDF_NAME.indexOf("@"))), data: new Uint8Array(await pdf.blob.arrayBuffer()) });
+        if (pdf) files.push({ name: uniq(TAGIFY_PDF_NAME.replace(/\.pdf$/i, "") + built + ".pdf"), data: new Uint8Array(await pdf.blob.arrayBuffer()) });
         // identical cut files (same die and layout) are kept once
         const svg = await buildSheetFile("svg");
         if (svg) {
-          const text = await svg.blob.text(), hit = cuts.find((c) => c.text === text);
+          const text = await svg.blob.text(), hit = cuts.find((c) => sameCut(c.text, text));
           if (hit) hit.names.push(d.name); else cuts.push({ text, names: [d.name], file: svg.name, first: d.name });
         }
       }
