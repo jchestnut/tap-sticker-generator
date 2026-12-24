@@ -2113,12 +2113,15 @@ const SUP = (() => {
     }
     return pdfjsP;
   }
-  async function readPdf(file) {
+  async function openPdf(file) {
     let pdfjs;
     try { pdfjs = await loadPdfjs(); } catch (e) { throw new Error("this view of the page cannot read PDFs; download the tool and open the file in your browser"); }
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
-    const page = await doc.getPage(1);
-    if (page.rotate) throw new Error("its page is rotated; save it unrotated from Illustrator");
+    return { pdfjs, doc: await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise };
+  }
+  async function readPdf(file, opened, pageNo) {
+    const { pdfjs, doc } = opened || (await openPdf(file));
+    const page = await doc.getPage(pageNo || 1);
+    if (page.rotate) throw new Error((doc.numPages > 1 ? "page " + (pageNo || 1) + " is" : "its page is") + " rotated; save it unrotated");
     const ol = await page.getOperatorList();
     const view = page.view, W = view[2] - view[0], H = view[3] - view[1];
     const shapes = SUP.extractShapes(ol, pdfjs.OPS, view);
@@ -2340,12 +2343,21 @@ const SUP = (() => {
       if (isPdf) {
         try {
           say("Reading " + file.name + "...", "warn");
-          const info = await readPdf(file);
-          const built = info.cands.length ? await buildDie(info, 0) : await buildArtDie(info);
-          if (!built) { problems.push("No die line or trim lines were found in " + file.name + ", and the artwork has no shaped edge to cut along. Ask the supplier for a PDF with the die line."); continue; }
-          const d = addDesign(built.canvas, base, null, false, built.die);
-          if (d.error) problems.push(d.error); else added.push(d);
-          if (info.pages > 1) problems.push(file.name + " has " + info.pages + " pages; only the first was used.");
+          const opened = await openPdf(file), n = opened.doc.numPages;
+          // every page is its own sticker (a supplier often sends one PDF with a page per beer)
+          for (let pn = 1; pn <= n; pn++) {
+            const where = n > 1 ? file.name + " page " + pn : file.name;
+            if (n > 1) say("Reading " + where + " of " + n + "...", "warn");
+            try {
+              const info = await readPdf(file, opened, pn);
+              const built = info.cands.length ? await buildDie(info, 0) : await buildArtDie(info);
+              if (!built) { problems.push("No die line or trim lines were found in " + where + ", and the artwork has no shaped edge to cut along. Ask the supplier for a PDF with the die line."); continue; }
+              const d = addDesign(built.canvas, n > 1 ? base + " p" + pn : base, null, false, built.die);
+              if (d.error) problems.push(d.error); else added.push(d);
+            } catch (e) {
+              problems.push("Could not read " + where + ": " + (e && e.message ? e.message : "it may be damaged") + ".");
+            }
+          }
         } catch (e) {
           problems.push("Could not read " + file.name + ": " + (e && e.message ? e.message : "it may be damaged or protected") + ".");
         }
@@ -2366,6 +2378,7 @@ const SUP = (() => {
       state.designs = state.designs.filter((d) => !d.sample || added.includes(d));
       if (!state.mergeTouched) setMerge(0);
     }
+    say(""); // clear the "Reading..." line
     state.loadNote = problems.length ? { text: problems.join(" "), kind: "err" } : null;
     // Mixing many different stickers on one sheet is slow to nest and rarely wanted: give each its own sheet
     if (added.length && state.designs.length > 6 && !$("persheet").checked) {
@@ -2667,7 +2680,8 @@ const SUP = (() => {
     const L = (mm) => (unit() === "in" ? fmt(mm / 25.4, 3) + " in" : fmt(mm, 2) + " mm");
     const over = toMm(num("ptcw", 0)) > mx.w + 0.01 || toMm(num("ptch", 0)) > mx.h + 0.01;
     $("ptchint").textContent = "Area " + L(a.w) + " × " + L(a.h) + " on " + pg.name + ". Marks start " + L(g.frame.x) + " from the top-left." +
-      (over ? " The size typed is larger than fits, so the largest (" + L(mx.w) + " × " + L(mx.h) + ") is used." : "");
+      (over ? " The size typed is larger than fits, so the largest (" + L(mx.w) + " × " + L(mx.h) + ") is used." : "") +
+      ($("ptcborder").checked ? " Design Space shrinks large uploads: after uploading the cut SVG, set its height to " + L(a.h) + " (the size is also in the file name)." : "");
   }
   /* full paper page: white, the sticker area at its place, and the marks */
   function composePtc(geo, L, dpi, entries) {
@@ -3129,7 +3143,9 @@ const SUP = (() => {
         if (maxX <= tw && maxY <= th) { trim = { w: tw, h: th }; svgGeo = Object.assign({}, geo, { pageW: tw, pageH: th, exactW: tw, exactH: th }); }
         else note("Some stickers reach past " + CRICUT_MAX_MM + " mm, so the page was not shortened. Raise the page margin to keep stickers inside.");
       }
-      if (kind === "svg") return { name: slug + "_cut.svg", blob: new Blob([SB.sheetSvg(svgGeo, sheetDpi, null, outline)], { type: "image/svg+xml" }) };
+      // the size Design Space must be set to (it shrinks large uploads), so it is in front of you when you upload
+      const dsSize = L.ptc && L.border ? "_" + fmt(L.pageWMm / 25.4, 3) + "x" + fmt(L.pageHMm / 25.4, 3) + "in" : "";
+      if (kind === "svg") return { name: slug + "_cut" + dsSize + ".svg", blob: new Blob([SB.sheetSvg(svgGeo, sheetDpi, null, outline)], { type: "image/svg+xml" }) };
       if (kind === "print") {
         note("Preparing the print...");
         const c = L.ptc ? composePtc(geo, L, sheetDpi, entries) : drawSheet(geo, true, entries);
@@ -3192,20 +3208,31 @@ const SUP = (() => {
   async function downloadAll() {
     if (!state.dl || !state.designs.length) return;
     const btn = $("sd-all"); btn.disabled = true;
-    const files = [], used = new Set(), problems = [];
+    const files = [], used = new Set(), problems = [], cuts = [];
+    const safe = (t) => t.replace(/[\\/:*?"<>|@]+/g, "-").trim() || "sticker";
+    const uniq = (nm) => { let n = nm, k = 2; const dot = nm.lastIndexOf("."); while (used.has(n.toLowerCase())) n = nm.slice(0, dot) + " (" + k++ + ")" + nm.slice(dot); used.add(n.toLowerCase()); return n; };
+    let built = 0;
     try {
       for (const d of state.designs) {
-        note("Building sheet " + (files.length / 2 + 1) + " of " + state.designs.length + " (" + d.name + ")...");
+        note("Building sheet " + (built + 1) + " of " + state.designs.length + " (" + d.name + ")...");
         state.sheetOnly = d;
         await renderSheet();
         if (!state.layout || !state.layout.fits) { problems.push(d.name); continue; }
-        let folder = d.name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "sticker", k = 2;
-        while (used.has(folder.toLowerCase())) folder = d.name + " " + k++;
-        used.add(folder.toLowerCase());
-        for (const kind of ["pdf", "svg"]) {
-          const f = await buildSheetFile(kind);
-          if (f) files.push({ name: folder + "/" + f.name, data: new Uint8Array(await f.blob.arrayBuffer()) });
+        built++;
+        // all files in one folder: the PDF keeps the Tagify name pattern with the sticker's name in front
+        const pdf = await buildSheetFile("pdf");
+        if (pdf) files.push({ name: uniq(safe(d.name) + TAGIFY_PDF_NAME.slice(TAGIFY_PDF_NAME.indexOf("@"))), data: new Uint8Array(await pdf.blob.arrayBuffer()) });
+        // identical cut files (same die and layout) are kept once
+        const svg = await buildSheetFile("svg");
+        if (svg) {
+          const text = await svg.blob.text(), hit = cuts.find((c) => c.text === text);
+          if (hit) hit.names.push(d.name); else cuts.push({ text, names: [d.name], file: svg.name, first: d.name });
         }
+      }
+      for (const c of cuts) {
+        const size = (/_cut(_[\d.]+x[\d.]+in)?\.svg$/.exec(c.file) || [])[1] || "";
+        const label = cuts.length === 1 && c.names.length > 1 ? "all-sheets" : c.names.length > 1 ? safe(c.first) + " and " + (c.names.length - 1) + " more" : safe(c.first);
+        files.push({ name: uniq(label + "_cut" + size + ".svg"), data: new TextEncoder().encode(c.text) });
       }
     } catch (e) {
       problems.push(e && e.message ? e.message : "an error");
@@ -3272,7 +3299,7 @@ const SUP = (() => {
   $("paper").addEventListener("change", () => { if ($("ptc").checked) setPtcMax(); });
   for (const id of ["ptcw", "ptch"]) $(id).addEventListener("input", () => { ptcHint(); sheetSoon(); });
   $("ptcmax").addEventListener("click", () => { setPtcMax(); sheetSoon(); });
-  $("ptcborder").addEventListener("change", sheetSoon);
+  $("ptcborder").addEventListener("change", () => { ptcHint(); sheetSoon(); });
 
   let lastUnit = "in";
   $("unit").addEventListener("change", () => {
@@ -3329,7 +3356,6 @@ const SUP = (() => {
 
   /* ---------- brand presets: exact finished sizes, saved in this browser ---------- */
   const BRAND_KEY = "sticker-brand-presets-v1";
-  const BRAND_SEL_KEY = "sticker-brand-selected-v1";
   let brands = []; // [{ name, wMm, hMm }]
   function brandHeightMm() { const b = brands.find((x) => x.name === $("brand").value); return b ? b.hMm : 0; }
   function loadBrands() {
@@ -3420,7 +3446,6 @@ const SUP = (() => {
   }
   $("brand").addEventListener("change", () => {
     const b = selBrand();
-    try { localStorage.setItem(BRAND_SEL_KEY, $("brand").value); } catch (e) {}
     renderBrands();
     if (b) applyBrand(b);
     const d = cur(); if (d && d.die && d.die.kind === "art") changeDie({}); // re-fit a die-less PDF to the new brand size
@@ -3440,7 +3465,6 @@ const SUP = (() => {
     const finalName = i >= 0 ? brands[i].name : name;
     if (storeBrands()) $("bmsg").textContent = (i >= 0 ? "Updated " : "Saved ") + finalName +
       [($("bkeepset").checked ? "the sheet settings" : ""), (dl ? "the die line from " + cur().name : "")].filter(Boolean).reduce((t, x, k, arr) => t + (k ? " and " : " with ") + x, "") + ".";
-    try { localStorage.setItem(BRAND_SEL_KEY, finalName); } catch (e) {}
     renderBrands(finalName);
     applyBrand(selBrand());
   });
@@ -3483,10 +3507,7 @@ const SUP = (() => {
   });
   loadBrands();
   renderBrands();
-  try {
-    const last = localStorage.getItem(BRAND_SEL_KEY);
-    if (last && brands.some((b) => b.name === last)) { renderBrands(last); const b = selBrand(); putSettings(b.s); $("bname").value = b.name; $("bwidth").value = sizeIn(b.wMm); $("bheight").value = sizeIn(b.hMm); }
-  } catch (e) {}
+  // the brand starts at None each time; pick one to apply its size and settings
 
   smoothLabel();
   /* color scheme: applied at once, remembered in this browser */
