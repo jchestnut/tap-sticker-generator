@@ -656,7 +656,7 @@ details.more .actions { margin-top: 6px; }
   <p>Your files are processed on your own device and never uploaded. <button class="linkbtn" id="offline" type="button">Download this tool to use offline</button> <span id="offlinemsg" role="status" aria-live="polite"></span></p>
   <p><a href="https://github.com/jchestnut/tap-sticker-generator#readme" target="_blank" rel="noopener">How to use it: step-by-step guide</a></p>
   <p>Made by Jamie Chestnut</p>
-  <span class="ver" title="Version of this tool">v1.11 · Dec 24, 2026</span>
+  <span class="ver" title="Version of this tool">v1.12 · Dec 24, 2026</span>
 </footer>
 
 <!-- PDF.js 4.10.38 by Mozilla (Apache License 2.0), used to read supplier PDFs. Loaded only when a PDF is added. -->
@@ -1140,7 +1140,17 @@ const SB = (() => {
   function pathData(loops, decimals) {
     const d = decimals == null ? 2 : decimals;
     const P = (p) => p[0].toFixed(d) + "," + p[1].toFixed(d);
+    const Q = (v) => v.toFixed(d);
     return loops.map((l) => {
+      if (l.segs) { // a supplier's vector die line: written exactly as drawn, node for node
+        let t = "";
+        for (const g of l.segs) {
+          if (g[0] === "M") t += "M" + Q(g[1]) + "," + Q(g[2]);
+          else if (g[0] === "L") t += "L" + Q(g[1]) + "," + Q(g[2]);
+          else t += "C" + Q(g[1]) + "," + Q(g[2]) + " " + Q(g[3]) + "," + Q(g[4]) + " " + Q(g[5]) + "," + Q(g[6]);
+        }
+        return t + "Z";
+      }
       const n = l.length;
       if (n < 4) return "M" + l.map(P).join("L") + "Z";
       const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9;
@@ -1257,6 +1267,20 @@ const SB = (() => {
      result pixel coordinates. Each placement is a tile centre (mm), a clockwise angle in degrees and an
      optional item index (default 0); its bounding box is snapped to whole sheet pixels so unrotated
      tiles stay crisp. */
+  /* Moves a cut loop with fn(x, y) -> [x, y] (a rotation, shift and scale), keeping exact vector segments if it has them. */
+  function flattenSegs(segs) {
+    const pts = []; let x0 = 0, y0 = 0;
+    for (const g of segs) {
+      if (g[0] === "C") { for (let t = 1; t <= 8; t++) { const u = t / 8, a = (1 - u) ** 3, b = 3 * (1 - u) ** 2 * u, c = 3 * (1 - u) * u * u, e = u ** 3; pts.push([a * x0 + b * g[1] + c * g[3] + e * g[5], a * y0 + b * g[2] + c * g[4] + e * g[6]]); } x0 = g[5]; y0 = g[6]; }
+      else { pts.push([g[1], g[2]]); x0 = g[1]; y0 = g[2]; }
+    }
+    return pts;
+  }
+  function mapLoop(l, fn) {
+    const out = l.map((pt) => fn(pt[0], pt[1]));
+    if (l.segs) out.segs = l.segs.map((g) => { const o = [g[0]]; for (let i = 1; i < g.length; i += 2) o.push(...fn(g[i], g[i + 1])); return o; });
+    return out;
+  }
   function sheetGeometryMulti(layout, items, sheetDpi) {
     const pageW = Math.round(layout.pageWMm / 25.4 * sheetDpi), pageH = Math.round(layout.pageHMm / 25.4 * sheetDpi);
     const tiles = [], paths = [];
@@ -1268,10 +1292,11 @@ const SB = (() => {
       const cx = Math.round(p.cxMm / 25.4 * sheetDpi - bw / 2) + bw / 2;
       const cy = Math.round(p.cyMm / 25.4 * sheetDpi - bh / 2) + bh / 2;
       tiles.push({ cx, cy, angle: a, item: ii, k, tw, th });
-      const moved = it.loops.map((l) => l.map((pt) => {
-        const dx = (pt[0] - tile.x0) * k - tw / 2, dy = (pt[1] - tile.y0) * k - th / 2;
+      const map = (x, y) => {
+        const dx = (x - tile.x0) * k - tw / 2, dy = (y - tile.y0) * k - th / 2;
         return [cx + dx * c - dy * s, cy + dx * s + dy * c];
-      }));
+      };
+      const moved = it.loops.map((l) => mapLoop(l, map));
       paths.push(pathData(moved, 2));
     }
     const k0 = items[0] ? sheetDpi / items[0].dpi : 1;
@@ -1709,7 +1734,7 @@ const SB = (() => {
     return null;
   }
 
-  return { computeBleed, cutPath, pathData, cutSvg, pngSetDpi, pngReadDpi, edt, fillHoles, erode, gaussianBlur, polyArea,
+  return { computeBleed, cutPath, pathData, mapLoop, flattenSegs, cutSvg, pngSetDpi, pngReadDpi, edt, fillHoles, erode, gaussianBlur, polyArea,
            alphaBBox, layoutSheet, sheetGeometry, sheetGeometryMulti, sheetSvg, pdfFromRgba, PAPER, nestGen, nestRun, anglesFor,
            PTC, ptcMaxArea, ptcGeometry, drawPtcMarks, borderPath };
 })();
@@ -1732,8 +1757,9 @@ const SUP = (() => {
     const scale = () => Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1;
     function build(opsArr, args) {
       const subs = []; let cur = null, cx = 0, cy = 0, sx = 0, sy = 0, ai = 0;
-      const start = (x, y) => { cur = { pts: [P(x, y)], closed: false }; subs.push(cur); cx = sx = x; cy = sy = y; };
-      const to = (x, y) => { if (!cur) start(cx, cy); cur.pts.push(P(x, y)); cx = x; cy = y; };
+      // pts: the outline flattened to points (for measuring); segs: the same outline exactly as drawn (M/L/C)
+      const start = (x, y) => { cur = { pts: [P(x, y)], segs: [["M", ...P(x, y)]], closed: false }; subs.push(cur); cx = sx = x; cy = sy = y; };
+      const to = (x, y) => { if (!cur) start(cx, cy); cur.pts.push(P(x, y)); cur.segs.push(["L", ...P(x, y)]); cx = x; cy = y; };
       const bez = (x1, y1, x2, y2, x3, y3) => {
         if (!cur) start(cx, cy);
         const x0 = cx, y0 = cy;
@@ -1741,6 +1767,7 @@ const SUP = (() => {
           const t = k / 8, a = (1 - t) ** 3, b = 3 * (1 - t) ** 2 * t, c = 3 * (1 - t) * t * t, e = t ** 3;
           cur.pts.push(P(a * x0 + b * x1 + c * x2 + e * x3, a * y0 + b * y1 + c * y2 + e * y3));
         }
+        cur.segs.push(["C", ...P(x1, y1), ...P(x2, y2), ...P(x3, y3)]);
         cx = x3; cy = y3;
       };
       for (const op of opsArr) {
@@ -2222,7 +2249,9 @@ const SUP = (() => {
       }
       ctx.putImageData(img, 0, 0);
     }
-    const die = { kind: "pdf", info, ci, mask, dpi, wMm: c.wMm, hMm: c.hMm, label: c.label };
+    // a die line drawn as one path is cut exactly as drawn (same nodes and curves), not traced from pixels
+    const vec = c.kind === "line" && c.sub && c.sub.segs && c.sub.segs.length > 1 ? { segs: c.sub.segs, x0, y0, k } : null;
+    const die = { kind: "pdf", info, ci, mask, dpi, wMm: c.wMm, hMm: c.hMm, label: c.label, vec };
     return { canvas, die };
   }
   /* A supplier PDF with no die line, whose artwork is already cut to the sticker's shape (usually with the bleed
@@ -2258,7 +2287,8 @@ const SUP = (() => {
       const g = mc.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#000"; g.fill(new Path2D(SB.pathData(loops, 2)), "nonzero");
       const ma = g.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
       for (let i = 0; i < mask.length; i++) mask[i] = ma[i * 4 + 3] > 127 ? 1 : 0;
-      return { canvas, die: { kind: "art", info, mask, dpi, wMm: b.wMm, hMm: b.hMm, bleedMm: Math.max(0, ((artW - b.wMm) / 2 + (artH - b.hMm) / 2) / 2), label: "Saved " + b.name + " die line", saved: true } };
+      const vec = b.die.segs ? { segs: b.die.segs.map((g) => { const o = [g[0]]; for (let i = 1; i < g.length; i += 2) o.push(ox + g[i] * sx * f, oy + g[i + 1] * sy * f); return o; }), x0: 0, y0: 0, k: 1 } : null;
+      return { canvas, die: { vec, kind: "art", info, mask, dpi, wMm: b.wMm, hMm: b.hMm, bleedMm: Math.max(0, ((artW - b.wMm) / 2 + (artH - b.hMm) / 2) / 2), label: "Saved " + b.name + " die line", saved: true } };
     }
     if (b) {
       const ew = (artW - b.wMm) / 2, eh = (artH - b.hMm) / 2;
@@ -2546,7 +2576,14 @@ const SUP = (() => {
     };
     if (d.die) o.shapeMask = d.die.mask;
     const res = SB.computeBleed(rgbaOf(d), d.w, d.h, o);
-    const loops = SB.cutPath(res.cut, res.width, res.height, {});
+    // traced cuts: points no closer to the true outline than about 0.04 mm are dropped, which keeps the node count
+    // low (smooth motor moves on a cutter) while the curve stays within a hair of the shape
+    let loops = SB.cutPath(res.cut, res.width, res.height, { simplify: Math.max(0.25, o.dpi / 600) });
+    if (d.die && d.die.vec) {
+      const v = d.die.vec, pad = res.pad, fn = (x, y) => [(x - v.x0) * v.k + pad, (y - v.y0) * v.k + pad];
+      const pts = SB.flattenSegs(v.segs); // points along the path, for measuring and the preview
+      loops = [SB.mapLoop(Object.assign(pts, { segs: v.segs }), fn)];
+    }
     const rectBox = maskRect(res.cut, res.width, res.height); // measured now, before the mask is freed
     res.cut = null; res.shape = null; // not needed again; free the memory
     delete o.shapeMask;
@@ -3526,6 +3563,15 @@ const SUP = (() => {
   function dieOutline(d) {
     if (!d || !d.die || d.die.kind !== "pdf" || !d.die.mask) return null;
     const { mask, dpi } = d.die, w = d.w, h = d.h;
+    if (d.die.vec) { // keep the die line exactly as drawn
+      const v = d.die.vec, px = (g) => { const o = [g[0]]; for (let i = 1; i < g.length; i += 2) o.push((g[i] - v.x0) * v.k, (g[i + 1] - v.y0) * v.k); return o; };
+      const segs = v.segs.map(px), pts = SB.flattenSegs(segs);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of pts) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+      const mm = (val) => Math.round((val / dpi) * 25.4 * 1000) / 1000;
+      return { wMm: mm(x1 - x0), hMm: mm(y1 - y0), loops: [pts.map((p) => [mm(p[0] - x0), mm(p[1] - y0)])],
+        segs: segs.map((g) => { const o = [g[0]]; for (let i = 1; i < g.length; i += 2) o.push(mm(g[i] - x0), mm(g[i + 1] - y0)); return o; }), from: d.name };
+    }
     const loops = SB.cutPath(mask, w, h, {});
     if (!loops.length) return null;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -3592,7 +3638,7 @@ const SUP = (() => {
         const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
         const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
         if (x.s && typeof x.s === "object") nb.s = x.s;
-        if (x.die && Array.isArray(x.die.loops)) nb.die = x.die;
+        if (x.die && Array.isArray(x.die.loops)) nb.die = x.die; // includes the exact die path (segs) when it was saved
         if (i >= 0) brands[i] = nb; else brands.push(nb);
         n++;
       }
