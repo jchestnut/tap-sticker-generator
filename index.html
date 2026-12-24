@@ -415,7 +415,7 @@ details.more .actions { margin-top: 6px; }
             <p class="brandnote" id="dienote" aria-live="polite"></p>
           </div>
           <div class="field">
-            <label for="brand">Brand preset <i class="tip" tabindex="0" data-tip="Saved sizes for each brewery. Picking one sets the height of new images and checks that a supplier file matches the saved width and height.">i</i></label>
+            <label for="brand">Brand preset <i class="tip" tabindex="0" data-tip="Saved sizes and settings for each brewery. Picking one sets the height and any saved sheet settings, and checks that a supplier file matches the saved width and height.">i</i></label>
             <select id="brand" aria-label="Brand preset"><option value="">None</option></select>
             <p class="brandnote" id="brandnote" aria-live="polite"></p>
             <p class="brandcheck" id="brandcheck" aria-live="polite"></p>
@@ -426,6 +426,7 @@ details.more .actions { margin-top: 6px; }
                 <div class="field"><label for="bwidth">Width (<span class="ulabel">in</span>)</label><input type="number" id="bwidth" min="0" step="any"></div>
                 <div class="field"><label for="bheight">Height (<span class="ulabel">in</span>)</label><input type="number" id="bheight" min="0" step="any"></div>
               </div>
+              <div class="check" style="margin-top:8px"><input type="checkbox" id="bkeepset" checked><label for="bkeepset">Save my current sheet and cut settings with this brand <i class="tip" tabindex="0" data-tip="Saves paper, rotation, margin, gap, bleed, cut inset, edge trim, straight-line cuts, one sheet per file and the Print Then Cut settings. Picking the brand later sets all of them, so every sheet for that brand comes out the same.">i</i></label></div>
               <div class="brandbtns" style="margin-top:8px">
                 <button class="btn" id="bsave" type="button">Save brand</button>
                 <button class="linkbtn" id="bfromcur" type="button">Use current size</button>
@@ -3248,7 +3249,7 @@ const SUP = (() => {
     for (const b of brands) { const o = document.createElement("option"); o.value = b.name; o.textContent = b.name; sel.appendChild(o); }
     sel.value = brands.some((b) => b.name === keep) ? keep : "";
     const b = selBrand();
-    $("brandnote").textContent = b ? b.name + " needs " + sizeTxt(b.wMm, b.hMm) + ", width × height." : "";
+    $("brandnote").textContent = b ? b.name + " needs " + sizeTxt(b.wMm, b.hMm) + ", width × height." + (b.s ? " Its saved sheet settings are applied." : "") : "";
     brandCheck();
   }
   /* Compares the selected brand's size with what the current art actually comes out at. */
@@ -3268,7 +3269,29 @@ const SUP = (() => {
       el.classList.add("off");
     }
   }
+  /* Sheet and cut settings a brand can carry. Lengths are kept in mm. */
+  const SET_LEN = ["smargin", "sgap", "bleed", "inset"], SET_SEL = ["paper", "orient", "rot", "arr", "sdpi"],
+    SET_CHK = ["gang", "persheet", "salign", "ptc", "ptcborder"], SET_NUM = ["erode", "thr", "smooth"];
+  function grabSettings() {
+    const o = {};
+    for (const id of SET_LEN) { const v = parseFloat($(id).value); if (isFinite(v)) o[id] = toMm(v); }
+    for (const id of SET_SEL.concat(SET_NUM)) o[id] = $(id).value;
+    for (const id of SET_CHK) o[id] = $(id).checked;
+    if ($("ptc").checked) { o.ptcw = toMm(num("ptcw", 0)); o.ptch = toMm(num("ptch", 0)); }
+    return o;
+  }
+  function putSettings(o) {
+    if (!o) return;
+    const sizeIn = (mm) => String(parseFloat((unit() === "in" ? mm / 25.4 : mm).toFixed(unit() === "in" ? 4 : 2)));
+    const setv = (id, v, ev) => { const el = $(id); if (!el || v === undefined) return; if (el.type === "checkbox") el.checked = !!v; else el.value = v; el.dispatchEvent(new Event(ev)); };
+    for (const id of SET_SEL) if (o[id] !== undefined && [...$(id).options].some((x) => x.value === o[id])) setv(id, o[id], "change");
+    for (const id of SET_CHK) setv(id, o[id], "change");
+    for (const id of SET_LEN) if (o[id] !== undefined) setv(id, sizeIn(o[id]), "input");
+    for (const id of SET_NUM) setv(id, o[id], "input");
+    if (o.ptcw > 0 && o.ptch > 0) { setv("ptcw", sizeIn(o.ptcw), "input"); setv("ptch", sizeIn(o.ptch), "input"); }
+  }
   function applyBrand(b) {
+    putSettings(b.s);
     $("height").value = sizeIn(b.hMm);
     $("height").dispatchEvent(new Event("input"));
     $("bname").value = b.name; $("bwidth").value = sizeIn(b.wMm); $("bheight").value = sizeIn(b.hMm);
@@ -3291,9 +3314,11 @@ const SUP = (() => {
     if (!name) { $("bmsg").textContent = "Type a brand name."; return; }
     if (!(w > 0) || !(h > 0)) { $("bmsg").textContent = "Enter both the width and the height."; return; }
     const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
-    if (i >= 0) brands[i] = { name: brands[i].name, wMm: w, hMm: h }; else brands.push({ name, wMm: w, hMm: h });
+    const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
+    if ($("bkeepset").checked) nb.s = grabSettings(); else if (i >= 0 && brands[i].s) nb.s = brands[i].s;
+    if (i >= 0) brands[i] = nb; else brands.push(nb);
     const finalName = i >= 0 ? brands[i].name : name;
-    if (storeBrands()) $("bmsg").textContent = (i >= 0 ? "Updated " : "Saved ") + finalName + ".";
+    if (storeBrands()) $("bmsg").textContent = (i >= 0 ? "Updated " : "Saved ") + finalName + ($("bkeepset").checked ? " with the current sheet settings." : ".");
     try { localStorage.setItem(BRAND_SEL_KEY, finalName); } catch (e) {}
     renderBrands(finalName);
     applyBrand(selBrand());
@@ -3301,14 +3326,14 @@ const SUP = (() => {
   $("bdelete").addEventListener("click", () => {
     const b = selBrand();
     if (!b) { $("bmsg").textContent = "Pick a brand in the list first."; return; }
-    if (!window.confirm("Delete the " + b.name + " size?")) return;
+    if (!window.confirm("Delete the " + b.name + " preset?")) return;
     brands = brands.filter((x) => x !== b);
     storeBrands(); $("brand").value = ""; renderBrands();
     $("bmsg").textContent = "Deleted " + b.name + ".";
   });
   $("bexport").addEventListener("click", async () => {
     if (!state.dl) { $("bmsg").textContent = "Saving files is not available in this view."; return; }
-    const data = JSON.stringify({ type: "sticker-brand-presets", version: 1, brands: brands.map((b) => ({ name: b.name, widthIn: +(b.wMm / 25.4).toFixed(4), heightIn: +(b.hMm / 25.4).toFixed(4), wMm: b.wMm, hMm: b.hMm })) }, null, 2);
+    const data = JSON.stringify({ type: "sticker-brand-presets", version: 1, brands: brands.map((b) => ({ name: b.name, widthIn: +(b.wMm / 25.4).toFixed(4), heightIn: +(b.hMm / 25.4).toFixed(4), wMm: b.wMm, hMm: b.hMm, s: b.s })) }, null, 2);
     try { await state.dl.save({ filename: "sticker-brand-sizes.json", data: new Blob([data], { type: "application/json" }) }); $("bmsg").textContent = "Saved sticker-brand-sizes.json."; }
     catch (e) { $("bmsg").textContent = "Could not save the backup file."; }
   });
@@ -3325,7 +3350,9 @@ const SUP = (() => {
         const w = x.wMm > 0 ? x.wMm : x.widthIn * 25.4, h = x.hMm > 0 ? x.hMm : x.heightIn * 25.4;
         if (!name || !(w > 0) || !(h > 0)) continue;
         const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
-        if (i >= 0) brands[i] = { name: brands[i].name, wMm: w, hMm: h }; else brands.push({ name, wMm: w, hMm: h });
+        const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
+        if (x.s && typeof x.s === "object") nb.s = x.s;
+        if (i >= 0) brands[i] = nb; else brands.push(nb);
         n++;
       }
       storeBrands(); renderBrands();
@@ -3336,7 +3363,7 @@ const SUP = (() => {
   renderBrands();
   try {
     const last = localStorage.getItem(BRAND_SEL_KEY);
-    if (last && brands.some((b) => b.name === last)) { renderBrands(last); const b = selBrand(); $("bname").value = b.name; $("bwidth").value = sizeIn(b.wMm); $("bheight").value = sizeIn(b.hMm); }
+    if (last && brands.some((b) => b.name === last)) { renderBrands(last); const b = selBrand(); putSettings(b.s); $("bname").value = b.name; $("bwidth").value = sizeIn(b.wMm); $("bheight").value = sizeIn(b.hMm); }
   } catch (e) {}
 
   smoothLabel();
