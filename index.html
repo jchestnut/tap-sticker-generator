@@ -1905,7 +1905,7 @@ const SUP = (() => {
   // Copy of the page as loaded, kept as a fallback for the offline download (taken before the app changes anything).
   const PAGE_SNAPSHOT = "<!doctype html>\n" + document.documentElement.outerHTML;
   const CRICUT_MAX_MM = 292; // longest design a Cricut 12 in mat accepts
-  const MAX_TOTAL_PX = 48e6; // all sticker images together
+  const MAX_TOTAL_PX = 160e6; // all sticker images together
   const MAX_ONE_PX = 36e6;   // a single image
   const BIG = 8e6;           // above this many pixels (all stickers together), changes wait for the Update button
   /* Optional tip-jar or shop link. Put a full https:// address between the quotes to show a "Support this tool" link in the footer. */
@@ -1973,7 +1973,7 @@ const SUP = (() => {
     let transparent = false;
     for (let i = 3; i < rgba.length; i += 4) { if (rgba[i] < 250) { transparent = true; break; } }
     const d = {
-      id: state.nextId++, name: uniqueName(name), canvas, rgba, w, h, heightMm, copies: "", sample: !!isSample,
+      id: state.nextId++, name: uniqueName(name), canvas, w, h, heightMm, copies: "", sample: !!isSample,
       thumb: makeThumb(canvas), cache: null,
       warn: die || transparent ? "" : "This image has no transparent pixels, so the whole rectangle counts as the sticker. Remove the background first to get a shaped cut. If it already has bleed, put its finished size in the file name (for example Name_2.25x2.25.jpg).",
       die: die || null,
@@ -2241,7 +2241,6 @@ const SUP = (() => {
       else die = rectDieFromImage(d.canvas, d.name, null, update);
       if (!die) { say("Those numbers do not fit this image. Check the finished size and the bleed.", "err"); return; }
       d.canvas = canvas; d.w = canvas.width; d.h = canvas.height;
-      d.rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, d.w, d.h).data;
       d.thumb = makeThumb(canvas); d.die = die; d.heightMm = die.hMm; d.cache = null;
       $("height").value = heightInput(d.heightMm);
       renderList(); showDie(); schedule(0);
@@ -2308,7 +2307,13 @@ const SUP = (() => {
       if (!state.mergeTouched) setMerge(0);
     }
     state.loadNote = problems.length ? { text: problems.join(" "), kind: "err" } : null;
-    if (added.length) selectDesign(added[0].id);
+    // Mixing many different stickers on one sheet is slow to nest and rarely wanted: give each its own sheet
+    if (added.length && state.designs.length > 6 && !$("persheet").checked) {
+      $("persheet").checked = true; $("persheet").dispatchEvent(new Event("change"));
+      const t = "One sheet per file was turned on because " + state.designs.length + " stickers were added. Use Download all sheets to get them in one ZIP.";
+      state.loadNote = state.loadNote ? { text: t + " " + state.loadNote.text, kind: "err" } : { text: t, kind: "warn" };
+    }
+    if (added.length) { const note = state.loadNote; selectDesign(added[0].id); state.loadNote = note; }
     else { renderList(); if (state.loadNote) say(state.loadNote.text, "err"); }
   }
 
@@ -2399,17 +2404,28 @@ const SUP = (() => {
   const sigOf = (d, g) => JSON.stringify([Math.max(0.5, d.heightMm), g]);
   const isCached = (d) => !!(d.cache && d.cache.sig === sigOf(d, globalOpts()));
 
+  /* The source pixels are read back from the sticker's canvas when needed instead of keeping a second copy. */
+  function rgbaOf(d) { return d.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, d.w, d.h).data; }
+  /* Keeps the worked-out stickers under a memory budget by dropping the least recently used ones (they are redone if needed). */
+  let cachePass = 0; // stickers used in the current pass (one preview or one sheet) are never dropped
+  const CACHE_PX = 60e6;
+  function trimCaches(keep) {
+    const held = state.designs.filter((x) => x.cache && x !== keep && x.cache.used !== cachePass).sort((a, b) => a.cache.used - b.cache.used);
+    const size = (x) => x.cache.val.res.width * x.cache.val.res.height;
+    let total = state.designs.reduce((t, x) => t + (x.cache ? size(x) : 0), 0);
+    for (const x of held) { if (total <= CACHE_PX) break; total -= size(x); x.cache = null; }
+  }
   /* bleed, cut path and measurements for one sticker; cached until its size or a shared setting changes */
   function getResult(d) {
     const g = globalOpts(), sig = sigOf(d, g);
-    if (d.cache && d.cache.sig === sig) return d.cache.val;
+    if (d.cache && d.cache.sig === sig) { d.cache.used = cachePass; return d.cache.val; }
     const heightMm = Math.max(0.5, d.heightMm);
     let bb, dpi;
     if (d.die) { // exact size from the die line; the height setting scales it
       dpi = d.die.dpi * (d.die.hMm / heightMm);
       bb = { w: (d.die.wMm / 25.4) * dpi, h: (d.die.hMm / 25.4) * dpi };
     } else {
-      bb = SB.alphaBBox(d.rgba, d.w, d.h, g.alphaThreshold);
+      bb = SB.alphaBBox(rgbaOf(d), d.w, d.h, g.alphaThreshold);
       if (!bb) throw new Error("No pixels in " + d.name + " are above the alpha threshold. Lower the threshold or use an image with a transparent background.");
       dpi = bb.h / (heightMm / 25.4);
     }
@@ -2420,13 +2436,14 @@ const SUP = (() => {
       alphaThreshold: g.alphaThreshold, erodePx: g.erodePx,
     };
     if (d.die) o.shapeMask = d.die.mask;
-    const res = SB.computeBleed(d.rgba, d.w, d.h, o);
+    const res = SB.computeBleed(rgbaOf(d), d.w, d.h, o);
     const loops = SB.cutPath(res.cut, res.width, res.height, {});
     const rectBox = maskRect(res.cut, res.width, res.height); // measured now, before the mask is freed
     res.cut = null; res.shape = null; // not needed again; free the memory
     delete o.shapeMask;
     const val = { res, loops, o, bb, tileCv: null, foot: null, name: d.name, rectBox };
-    d.cache = { sig, val };
+    d.cache = { sig, val, used: cachePass };
+    trimCaches(d);
     return val;
   }
 
@@ -2776,9 +2793,25 @@ const SUP = (() => {
   }
 
   /* Pack every sticker onto the page. Returns the best of: portrait/landscape x top/bottom-first, or null if superseded. */
+  /* Stickers cut from the same die have the same footprint, so a layout found once is reused for the others. */
+  const nestMemo = new Map();
+  function footHash(f) {
+    let h = 2166136261;
+    for (let i = 0; i < f.mask.length; i++) { h ^= f.mask[i] + (i & 7); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + ":" + f.w + "x" + f.h + ":" + f.spMm.toFixed(5);
+  }
   async function runNest(entries, tiles, so, token, seedGrid) {
     const page = so.ptc ? so.ptcArea : SB.PAPER[so.paper];
     const items = entries.map((e, i) => ({ foot: footprint(e.r, 0.5), tileWMm: tiles[i].wMm, tileHMm: tiles[i].hMm, want: e.want }));
+    const key = JSON.stringify([page.w, page.h, so.ptc, so.orientation, so.marginMm, so.gapMm, so.rotation, so.align,
+      items.map((it) => [footHash(it.foot), it.tileWMm.toFixed(3), it.tileHMm.toFixed(3), it.want]),
+      seedGrid ? [seedGrid.fits, seedGrid.orientation, seedGrid.count, seedGrid.placements.map((q) => [q.cxMm, q.cyMm, q.angle])] : null]);
+    if (nestMemo.has(key)) return nestMemo.get(key);
+    const best = await runNestAll(items, entries, so, token, seedGrid, page);
+    if (best) { nestMemo.set(key, best); if (nestMemo.size > 40) nestMemo.delete(nestMemo.keys().next().value); }
+    return best;
+  }
+  async function runNestAll(items, entries, so, token, seedGrid, page) {
     const orients = so.ptc ? ["portrait"] : so.orientation === "auto" ? ["portrait", "landscape"] : [so.orientation];
     let best = null;
     for (const ori of orients) {
@@ -2824,6 +2857,7 @@ const SUP = (() => {
 
   async function renderSheet() {
     const token = ++sheetToken;
+    cachePass++;
     const info = $("sheetinfo"), cv = $("sheetcv");
     // One sheet per file: lay out only one design (the selected one, or the one Download all is building)
     const solo = state.sheetOnly || ($("persheet").checked ? cur() : null);
