@@ -117,12 +117,13 @@ header::after { content: ""; display: block; height: 6px; border-radius: 6px; ma
 .field label, .field .lbl { font-weight: 500; font-size: 14px; }
 .hint { color: var(--muted); font-size: 12.5px; margin: 0; }
 .row { display: flex; gap: 8px; align-items: center; }
-input[type="number"], select {
+input[type="number"], input[type="text"], select {
   font: inherit; font-family: var(--font-mono); font-size: 14px;
   background: var(--bg); color: var(--ink);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; min-width: 0;
 }
-input[type="number"] { width: 100%; }
+input[type="number"], input[type="text"] { width: 100%; }
+input[type="text"] { font-family: var(--font-body); }
 select { width: auto; font-family: var(--font-body); }
 .row select { flex: 0 0 auto; width: 76px; }
 input[type="range"] { width: 100%; accent-color: var(--accent); }
@@ -200,6 +201,11 @@ details.adv .group { margin-top: 12px; }
 .brandbox select { width: 100%; }
 .brandbox input[type="text"] { font: inherit; font-size: 14px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; min-width: 0; width: 100%; }
 .brandgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.brandbox { display: grid; gap: 10px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.brandbox .hint { margin-top: -4px; }
+.brandbox #bmsg:empty { display: none; }
+.brandbtns .btn { padding: 7px 14px; font-size: 13px; }
+.brandfoot { padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .brandgrid .wide { grid-column: 1 / -1; }
 .brandbtns { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .brandnote { font-size: 13.5px; font-weight: 600; color: var(--ink); margin: 0; }
@@ -421,24 +427,26 @@ details.more .actions { margin-top: 6px; }
             <p class="brandcheck" id="brandcheck" aria-live="polite"></p>
             <details class="adv" id="brandedit">
               <summary>Add or edit brand sizes</summary>
-              <div class="brandgrid" style="margin-top:10px">
-                <div class="field wide"><label for="bname">Brand name</label><input type="text" id="bname" placeholder="e.g. Firestone Walker" autocomplete="off"></div>
-                <div class="field"><label for="bwidth">Width (<span class="ulabel">in</span>)</label><input type="number" id="bwidth" min="0" step="any"></div>
-                <div class="field"><label for="bheight">Height (<span class="ulabel">in</span>)</label><input type="number" id="bheight" min="0" step="any"></div>
+              <div class="brandbox">
+                <div class="field"><label for="bname">Brand name</label><input type="text" id="bname" placeholder="e.g. Firestone Walker" autocomplete="off"></div>
+                <div class="brandgrid">
+                  <div class="field"><label for="bwidth">Width (<span class="ulabel">in</span>)</label><input type="number" id="bwidth" min="0" step="any"></div>
+                  <div class="field"><label for="bheight">Height (<span class="ulabel">in</span>)</label><input type="number" id="bheight" min="0" step="any"></div>
+                </div>
+                <p class="hint">Filled in from the current sticker.</p>
+                <div class="check"><input type="checkbox" id="bkeepset" checked><label for="bkeepset">Also save the sheet settings <i class="tip" tabindex="0" data-tip="Saves paper, rotation, margin, gap, bleed, cut inset, edge trim, straight-line cuts, one sheet per file and the Print Then Cut settings. Picking the brand later sets all of them, so every sheet for that brand comes out the same.">i</i></label></div>
+                <div class="brandbtns">
+                  <button class="btn primary" id="bsave" type="button">Save brand</button>
+                  <button class="linkbtn" id="bdelete" type="button">Delete selected</button>
+                </div>
+                <p class="hint" id="bmsg" aria-live="polite"></p>
+                <div class="brandbtns brandfoot">
+                  <button class="linkbtn" id="bexport" type="button">Back up brands</button>
+                  <button class="linkbtn" id="bimport" type="button">Restore from file</button>
+                  <input type="file" id="bimportfile" accept=".json,application/json" hidden>
+                  <i class="tip" tabindex="0" data-tip="Sizes are the finished sticker (the cut edge), without bleed. They are saved in this browser on this computer. Back up to keep a copy or move them to another computer.">i</i>
+                </div>
               </div>
-              <div class="check" style="margin-top:8px"><input type="checkbox" id="bkeepset" checked><label for="bkeepset">Save my current sheet and cut settings with this brand <i class="tip" tabindex="0" data-tip="Saves paper, rotation, margin, gap, bleed, cut inset, edge trim, straight-line cuts, one sheet per file and the Print Then Cut settings. Picking the brand later sets all of them, so every sheet for that brand comes out the same.">i</i></label></div>
-              <div class="brandbtns" style="margin-top:8px">
-                <button class="btn" id="bsave" type="button">Save brand</button>
-                <button class="linkbtn" id="bfromcur" type="button">Use current size</button>
-                <button class="linkbtn" id="bdelete" type="button">Delete selected</button>
-              </div>
-              <div class="brandbtns" style="margin-top:8px">
-                <button class="linkbtn" id="bexport" type="button">Back up brands</button>
-                <button class="linkbtn" id="bimport" type="button">Restore from file</button>
-                <input type="file" id="bimportfile" accept=".json,application/json" hidden>
-                <i class="tip" tabindex="0" data-tip="Sizes are the finished sticker (the cut edge), without bleed. They are saved in this browser on this computer. Back up to keep a copy or move them to another computer.">i</i>
-              </div>
-              <p class="hint" id="bmsg" aria-live="polite" style="margin-top:6px"></p>
             </details>
           </div>
           <div class="field">
@@ -3253,7 +3261,15 @@ const SUP = (() => {
     brandCheck();
   }
   /* Compares the selected brand's size with what the current art actually comes out at. */
+  /* Puts the current sticker's finished size in the brand editor (when no brand is picked, or when forced). */
+  function fillCurSize(force) {
+    const r = state.result;
+    if (!r || (!force && selBrand())) return;
+    const mmOf = (px) => (px / r.o.dpi) * 25.4;
+    $("bwidth").value = sizeIn(mmOf(r.bb.w)); $("bheight").value = sizeIn(mmOf(r.bb.h));
+  }
   function brandCheck() {
+    fillCurSize();
     const el = $("brandcheck"), b = selBrand(), r = state.result;
     el.classList.remove("off");
     if (!b || !r) { el.textContent = ""; return; }
@@ -3302,17 +3318,12 @@ const SUP = (() => {
     renderBrands();
     if (b) applyBrand(b);
   });
-  $("bfromcur").addEventListener("click", () => {
-    const r = state.result;
-    if (!r) { $("bmsg").textContent = "Add a sticker image first."; return; }
-    const mmOf = (px) => (px / r.o.dpi) * 25.4;
-    $("bwidth").value = sizeIn(mmOf(r.bb.w)); $("bheight").value = sizeIn(mmOf(r.bb.h));
-    $("bmsg").textContent = "Filled in the current sticker's size. Type the brand name, then Save brand.";
-  });
   $("bsave").addEventListener("click", () => {
-    const name = $("bname").value.trim(), w = toMm(num("bwidth", NaN)), h = toMm(num("bheight", NaN));
+    const name = $("bname").value.trim();
+    if (!(num("bwidth", 0) > 0) || !(num("bheight", 0) > 0)) fillCurSize(true);
+    const w = toMm(num("bwidth", NaN)), h = toMm(num("bheight", NaN));
     if (!name) { $("bmsg").textContent = "Type a brand name."; return; }
-    if (!(w > 0) || !(h > 0)) { $("bmsg").textContent = "Enter both the width and the height."; return; }
+    if (!(w > 0) || !(h > 0)) { $("bmsg").textContent = "Add the sticker file first, or type the width and height."; return; }
     const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
     const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
     if ($("bkeepset").checked) nb.s = grabSettings(); else if (i >= 0 && brands[i].s) nb.s = brands[i].s;
