@@ -1339,7 +1339,9 @@ const SB = (() => {
   function* nestGen(o) {
     const items = o.items || [{ foot: o.foot, tileWMm: o.tileWMm, tileHMm: o.tileHMm, want: o.want }];
     const cs = o.cellMm || 0.5;
-    const r = Math.ceil((o.gapMm / 2 + cs * 0.5) / cs);
+    // clearance: each footprint grows by half the gap (footprints already cover every cell the shape
+    // touches, so gap 0 lets bleed edges meet without overlapping). o.safe adds the older half-cell margin.
+    const r = Math.ceil((o.gapMm / 2 + (o.safe ? cs * 0.5 : 0)) / cs - 1e-9);
     const gw = Math.floor((o.pageWMm - 2 * o.marginMm) / cs) + 2 * r;
     const gh = Math.floor((o.pageHMm - 2 * o.marginMm) / cs) + 2 * r;
     const none = () => ({ placements: [], count: 0, perItem: items.map(() => 0) });
@@ -1446,7 +1448,8 @@ const SB = (() => {
       P.placed++;
       return { R, x: best.x, y: best.y, P };
     };
-    const toMm = (q) => ({ cxMm: gx0 + (q.x + q.R.ax) * cs, cyMm: gy0 + (q.y + q.R.ay) * cs, angle: q.R.angle, item: q.P.idx });
+    const toMm = (q) => q.seedMm ? { cxMm: q.seedMm.cxMm, cyMm: q.seedMm.cyMm, angle: q.seedMm.angle, item: q.P.idx }
+      : { cxMm: gx0 + (q.x + q.R.ax) * cs, cyMm: gy0 + (q.y + q.R.ay) * cs, angle: q.R.angle, item: q.P.idx };
     const stampAt = (R, x, y, on) => {
       const wx = x >> 5, sh = R.shifts[x & 31];
       for (let rr = 0; rr < R.h; rr++) {
@@ -1508,6 +1511,63 @@ const SB = (() => {
 
     const placements = [];
     const maxTotal = o.maxTotal || 500;
+    // o.seed: stickers already placed (for example a plain grid); the nesting then only fills the space left
+    for (const sd of o.seed || []) {
+      const P = prep[sd.item]; if (!P) continue;
+      const R = P.rots.find((q) => ((q.angle - sd.angle) % 360 + 360) % 360 === 0); if (!R) continue;
+      const x = Math.round((sd.cxMm - gx0) / cs - R.ax), y = Math.round((sd.cyMm - gy0) / cs - R.ay);
+      // seeds are already a valid layout (a grid may butt stickers together), so they are not re-checked
+      const xc = Math.min(Math.max(0, x), gw - R.w), yc = Math.min(Math.max(0, y), gh - R.h);
+      stampAt(R, xc, yc, true);
+      P.placed++; placements.push({ R, x: xc, y: yc, P, seedMm: sd });
+    }
+    // o.rowPattern: interlocked rows for one design. Each row runs left to right, alternating upright and
+    // upside-down copies pushed as close together as they fit (tapered shapes nest into each other); each
+    // new row starts as high as it fits. Whatever space is left is then filled by the normal nesting below.
+    if (o.rowPattern && prep.length === 1 && !prep[0].done) {
+      const P = prep[0], A = P.rots.find((q) => q.angle % 360 === 0), B = P.rots.find((q) => q.angle % 360 === 180);
+      if (A && B) {
+        const cap = P.want > 0 ? P.want : Infinity;
+        const stamp = (R, x, y) => { stampAt(R, x, y, true); P.placed++; placements.push({ R, x, y, P }); };
+        let y = 0;
+        // one row from a starting copy: alternate upright / upside-down to the right as far as they fit
+        const runRow = (start, room) => {
+          const row = [start]; stampAt(start.R, start.x, start.y, true);
+          let cur = start;
+          while (row.length < room) {
+            const R = cur.R === A ? B : A;
+            let fx = -1;
+            for (let x = cur.x + 1; x <= gw - R.w; x++) if (fits(R, x, cur.y)) { fx = x; break; }
+            if (fx < 0) break;
+            cur = { R, x: fx, y: cur.y }; stampAt(R, cur.x, cur.y, true); row.push(cur);
+          }
+          return row;
+        };
+        while (P.placed < cap && placements.length < maxTotal) {
+          // the highest spot at the left edge for either way up
+          let top = Infinity;
+          const starts = [];
+          for (const R of [A, B]) {
+            for (let yy = y; yy <= gh - R.h && yy <= top; yy++) {
+              let fx = -1;
+              for (let x = 0; x <= Math.min(gw - R.w, 8); x++) if (fits(R, x, yy)) { fx = x; break; }
+              if (fx >= 0) { if (yy < top) { top = yy; starts.length = 0; } starts.push({ R, x: fx, y: yy }); break; }
+            }
+          }
+          if (!starts.length) break;
+          // try the row starting each way up and keep the one that fits more
+          const room = Math.min(cap - P.placed, maxTotal - placements.length);
+          let bestRow = null;
+          for (const st of starts) {
+            const row = runRow(st, room);
+            for (const q of row) stampAt(q.R, q.x, q.y, false);
+            if (!bestRow || row.length > bestRow.length) bestRow = row;
+          }
+          for (const q of bestRow) { stampAt(q.R, q.x, q.y, true); P.placed++; placements.push({ R: q.R, x: q.x, y: q.y, P }); yield { placed: placements.length }; }
+          y = top + 1;
+        }
+      }
+    }
     const bySize = prep.slice().sort((a, b) => b.area - a.area);
     for (const P of bySize.filter((p) => p.want > 0)) {
       while (!P.done && P.placed < P.want && placements.length < maxTotal) {
@@ -2707,7 +2767,7 @@ const SUP = (() => {
   }
 
   /* Pack every sticker onto the page. Returns the best of: portrait/landscape x top/bottom-first, or null if superseded. */
-  async function runNest(entries, tiles, so, token) {
+  async function runNest(entries, tiles, so, token, seedGrid) {
     const page = so.ptc ? so.ptcArea : SB.PAPER[so.paper];
     const items = entries.map((e, i) => ({ foot: footprint(e.r, 0.5), tileWMm: tiles[i].wMm, tileHMm: tiles[i].hMm, want: e.want }));
     const orients = so.ptc ? ["portrait"] : so.orientation === "auto" ? ["portrait", "landscape"] : [so.orientation];
@@ -2722,6 +2782,32 @@ const SUP = (() => {
         let st;
         while (!(st = gen.next()).done) { await tick(); if (token !== sheetToken) return null; }
         if (!best || st.value.count > best.count) best = { ...st.value, ori, pw, ph };
+      }
+      // interlocked rows (upright and upside-down alternating), then fill what is left
+      if (entries.length === 1 && /^(180|90|45|15)$/.test(so.rotation)) {
+        const pw = ori === "portrait" ? page.w : page.h, ph = ori === "portrait" ? page.h : page.w;
+        const gen = SB.nestGen({
+          pageWMm: pw, pageHMm: ph, marginMm: so.marginMm, gapMm: so.gapMm, items,
+          angles: SB.anglesFor(so.rotation), cellMm: 0.25, crit: "top", align: so.align, rowPattern: true,
+        });
+        let st;
+        while (!(st = gen.next()).done) { await tick(); if (token !== sheetToken) return null; }
+        if (!best || st.value.count > best.count) best = { ...st.value, ori, pw, ph };
+      }
+      // the plain grid first, then rotated copies in the strip it leaves (often beats free nesting
+      // for tapered shapes, whose alternating rows can waste height)
+      if (seedGrid && seedGrid.fits && seedGrid.orientation === ori) {
+        const pw = ori === "portrait" ? page.w : page.h, ph = ori === "portrait" ? page.h : page.w;
+        const want = entries[0].want;
+        const gen = SB.nestGen({
+          pageWMm: pw, pageHMm: ph, marginMm: so.marginMm, gapMm: so.gapMm,
+          items: items.map((it) => ({ ...it, want: want > 0 ? Math.max(0, want - seedGrid.count) : 0 })),
+          angles: SB.anglesFor(so.rotation), cellMm: 0.5, crit: "top", align: false,
+          seed: seedGrid.placements.map((q) => ({ ...q, item: 0 })),
+        });
+        let st;
+        while (!(st = gen.next()).done) { await tick(); if (token !== sheetToken) return null; }
+        if (st.value.count > seedGrid.count && (!best || st.value.count > best.count)) best = { ...st.value, ori, pw, ph };
       }
     }
     return best;
@@ -2773,7 +2859,7 @@ const SUP = (() => {
         L = grid;
         if (so.arrangement === "nest") {
           info.className = "sheetinfo"; info.textContent = "Nesting stickers...";
-          const best = await runNest(entries, tiles, so, token);
+          const best = await runNest(entries, tiles, so, token, grid);
           if (token !== sheetToken) return;
           const gridCount = grid.fits ? grid.count : 0;
           if (best && best.count > gridCount) {
