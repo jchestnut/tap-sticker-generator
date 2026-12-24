@@ -2211,15 +2211,29 @@ const SUP = (() => {
     const artW = (bw / dpi) * 25.4, artH = (bh / dpi) * 25.4;
     let e = 0, wMm = artW, hMm = artH, label = "Artwork edge";
     const b = selBrand();
+    if (b && b.die && artW >= b.die.wMm - 0.5 && artH >= b.die.hMm - 0.5) {
+      // the brand's saved die line, scaled to the brand size and centred on the artwork
+      const sx = b.wMm / b.die.wMm, sy = b.hMm / b.die.hMm, f = dpi / 25.4;
+      const ox = (x0 + bw / 2) - (b.wMm * f) / 2, oy = (y0 + bh / 2) - (b.hMm * f) / 2;
+      const loops = b.die.loops.map((l) => l.map((p) => [ox + p[0] * sx * f, oy + p[1] * sy * f]));
+      const mc = document.createElement("canvas"); mc.width = w; mc.height = h;
+      const g = mc.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#000"; g.fill(new Path2D(SB.pathData(loops, 2)), "nonzero");
+      const ma = g.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
+      for (let i = 0; i < mask.length; i++) mask[i] = ma[i * 4 + 3] > 127 ? 1 : 0;
+      return { canvas, die: { kind: "art", info, mask, dpi, wMm: b.wMm, hMm: b.hMm, bleedMm: Math.max(0, ((artW - b.wMm) / 2 + (artH - b.hMm) / 2) / 2), label: "Saved " + b.name + " die line", saved: true } };
+    }
     if (b) {
       const ew = (artW - b.wMm) / 2, eh = (artH - b.hMm) / 2;
       if (ew > 0.2 && eh > 0.2 && Math.abs(ew - eh) < 0.6 && ew < 6) { e = (ew + eh) / 2; wMm = b.wMm; hMm = b.hMm; label = "Artwork edge less " + b.name + " bleed"; }
     }
     let mask = shape;
-    if (e > 0) {
-      const bg = new Uint8Array(w * h); for (let i = 0; i < bg.length; i++) bg[i] = shape[i] ? 0 : 1;
-      const d2 = SB.edt(bg, w, h, false).d2, r2 = Math.pow((e / 25.4) * dpi, 2);
-      mask = new Uint8Array(w * h); for (let i = 0; i < mask.length; i++) mask[i] = d2[i] > r2 ? 1 : 0;
+    if (e > 0) { // shrink by the bleed; the page edge counts as outside, so artwork clipped by the page is handled
+      const r = (e / 25.4) * dpi, P = Math.ceil(r) + 2, pw = w + 2 * P, ph = h + 2 * P;
+      const bg = new Uint8Array(pw * ph).fill(1);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (shape[y * w + x]) bg[(y + P) * pw + x + P] = 0;
+      const d2 = SB.edt(bg, pw, ph, false).d2, r2 = r * r;
+      mask = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) mask[y * w + x] = d2[(y + P) * pw + x + P] > r2 ? 1 : 0;
     }
     return { canvas, die: { kind: "art", info, mask, dpi, wMm, hMm, bleedMm: e, label } };
   }
@@ -2266,7 +2280,7 @@ const SUP = (() => {
     } else if (die.kind === "art") {
       const o = document.createElement("option"); o.textContent = die.label + ", " + pair(die.wMm, die.hMm); sel.appendChild(o); sel.disabled = true;
       $("dierect").hidden = true;
-      $("diehint").dataset.tip = "This PDF has no die line, so the cut follows the edge of the artwork. " + (die.bleedMm > 0
+      $("diehint").dataset.tip = die.saved ? "This PDF has no die line, so the die line saved with the brand preset is used, centred on the artwork." : "This PDF has no die line, so the cut follows the edge of the artwork. Save a file that has the die line to this brand preset and it will be used instead. " + (die.bleedMm > 0
         ? "The artwork is " + L(die.bleedMm) + " larger all round than the brand size, so that is used as bleed and the cut is moved in."
         : "If the artwork includes bleed, pick the brand preset first so the cut moves in to the brand size.");
     } else {
@@ -3337,7 +3351,7 @@ const SUP = (() => {
     for (const b of brands) { const o = document.createElement("option"); o.value = b.name; o.textContent = b.name; sel.appendChild(o); }
     sel.value = brands.some((b) => b.name === keep) ? keep : "";
     const b = selBrand();
-    $("brandnote").textContent = b ? b.name + " needs " + sizeTxt(b.wMm, b.hMm) + ", width × height." + (b.s ? " Its saved sheet settings are applied." : "") : "";
+    $("brandnote").textContent = b ? b.name + " needs " + sizeTxt(b.wMm, b.hMm) + ", width × height." + (b.s ? " Its saved sheet settings are applied." : "") + (b.die ? " Files without a die line use the one saved from " + b.die.from + "." : "") : "";
     brandCheck();
   }
   /* Compares the selected brand's size with what the current art actually comes out at. */
@@ -3386,6 +3400,18 @@ const SUP = (() => {
     for (const id of SET_NUM) setv(id, o[id], "input");
     if (o.ptcw > 0 && o.ptch > 0) { setv("ptcw", sizeIn(o.ptcw), "input"); setv("ptch", sizeIn(o.ptch), "input"); }
   }
+  /* The die line of the current supplier PDF, as an outline in mm from its top-left corner, to keep with a brand.
+     Files from the same supplier that arrive without a die line can then be cut with it. */
+  function dieOutline(d) {
+    if (!d || !d.die || d.die.kind !== "pdf" || !d.die.mask) return null;
+    const { mask, dpi } = d.die, w = d.w, h = d.h;
+    const loops = SB.cutPath(mask, w, h, {});
+    if (!loops.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const l of loops) for (const p of l) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    const mm = (v) => Math.round((v / dpi) * 25.4 * 100) / 100;
+    return { wMm: mm(x1 - x0), hMm: mm(y1 - y0), loops: loops.map((l) => l.map((p) => [mm(p[0] - x0), mm(p[1] - y0)])), from: d.name };
+  }
   function applyBrand(b) {
     putSettings(b.s);
     $("height").value = sizeIn(b.hMm);
@@ -3408,9 +3434,12 @@ const SUP = (() => {
     const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
     const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
     if ($("bkeepset").checked) nb.s = grabSettings(); else if (i >= 0 && brands[i].s) nb.s = brands[i].s;
+    const dl = dieOutline(cur());
+    if (dl) nb.die = dl; else if (i >= 0 && brands[i].die) nb.die = brands[i].die;
     if (i >= 0) brands[i] = nb; else brands.push(nb);
     const finalName = i >= 0 ? brands[i].name : name;
-    if (storeBrands()) $("bmsg").textContent = (i >= 0 ? "Updated " : "Saved ") + finalName + ($("bkeepset").checked ? " with the current sheet settings." : ".");
+    if (storeBrands()) $("bmsg").textContent = (i >= 0 ? "Updated " : "Saved ") + finalName +
+      [($("bkeepset").checked ? "the sheet settings" : ""), (dl ? "the die line from " + cur().name : "")].filter(Boolean).reduce((t, x, k, arr) => t + (k ? " and " : " with ") + x, "") + ".";
     try { localStorage.setItem(BRAND_SEL_KEY, finalName); } catch (e) {}
     renderBrands(finalName);
     applyBrand(selBrand());
@@ -3425,7 +3454,7 @@ const SUP = (() => {
   });
   $("bexport").addEventListener("click", async () => {
     if (!state.dl) { $("bmsg").textContent = "Saving files is not available in this view."; return; }
-    const data = JSON.stringify({ type: "sticker-brand-presets", version: 1, brands: brands.map((b) => ({ name: b.name, widthIn: +(b.wMm / 25.4).toFixed(4), heightIn: +(b.hMm / 25.4).toFixed(4), wMm: b.wMm, hMm: b.hMm, s: b.s })) }, null, 2);
+    const data = JSON.stringify({ type: "sticker-brand-presets", version: 1, brands: brands.map((b) => ({ name: b.name, widthIn: +(b.wMm / 25.4).toFixed(4), heightIn: +(b.hMm / 25.4).toFixed(4), wMm: b.wMm, hMm: b.hMm, s: b.s, die: b.die })) }, null, 2);
     try { await state.dl.save({ filename: "sticker-brand-sizes.json", data: new Blob([data], { type: "application/json" }) }); $("bmsg").textContent = "Saved sticker-brand-sizes.json."; }
     catch (e) { $("bmsg").textContent = "Could not save the backup file."; }
   });
@@ -3444,6 +3473,7 @@ const SUP = (() => {
         const i = brands.findIndex((b) => b.name.toLowerCase() === name.toLowerCase());
         const nb = { name: i >= 0 ? brands[i].name : name, wMm: w, hMm: h };
         if (x.s && typeof x.s === "object") nb.s = x.s;
+        if (x.die && Array.isArray(x.die.loops)) nb.die = x.die;
         if (i >= 0) brands[i] = nb; else brands.push(nb);
         n++;
       }
