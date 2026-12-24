@@ -200,6 +200,8 @@ details.adv .group { margin-top: 12px; }
 .brandbox { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .brandbox select { width: 100%; }
 .brandbox input[type="text"] { font: inherit; font-size: 14px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; min-width: 0; width: 100%; }
+.autofit { display: flex; align-items: center; gap: 8px; }
+.autofit .btn { flex: 1; padding: 7px 14px; font-size: 13px; }
 .brandgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .brandbox { display: grid; gap: 10px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .brandbox .hint { margin-top: -4px; }
@@ -480,6 +482,11 @@ details.more .actions { margin-top: 6px; }
             <div class="field"><label for="sgap">Gap (<span class="ulabel">in</span>) <i class="tip" tabindex="0" data-tip="Minimum space between stickers, measured between the outer edges of the printed bleed. Nested spacing often comes out a little wider.">i</i></label>
               <input type="number" id="sgap" min="0" step="any" value="0"></div>
           </div>
+          <div class="autofit">
+            <button class="btn" id="autofit" type="button">Auto fit: most stickers</button>
+            <i class="tip" tabindex="0" data-tip="Tries 180° and 90° rotation with smaller margins and bleed (never under 1/16 in), keeps the setting that fits the most stickers, and among equal counts the one with the most bleed and margin. Gap is set to 0. Takes up to a minute.">i</i>
+          </div>
+          <p class="hint" id="fitmsg" aria-live="polite" hidden></p>
           <div class="check">
             <input type="checkbox" id="gang" checked>
             <label for="gang">Straight-line cuts for rectangles <i class="tip" tabindex="0" data-tip="When a sticker is a plain rectangle (UPC labels, square or rectangle stickers), they are placed edge to edge and the cut file is a few long horizontal and vertical lines across the sheet instead of a box around every sticker. Fewer cuts, much faster. Bleed is kept around the outside of the block; inside, neighbours share each cut line.">i</i></label>
@@ -2160,6 +2167,16 @@ const SUP = (() => {
       for (let i = 0; i < out.length; i++) out[i] = a[i * 4 + 3] > 96 ? 1 : 0;
       return out;
     };
+    // 2. the cut shape: inside the centre of the die line
+    let mask;
+    if (c.kind === "trim") mask = maskOf((g) => g.fillRect((R.x0 - x0) * k, (R.y0 - y0) * k, (R.x1 - R.x0) * k, (R.y1 - R.y0) * k));
+    else if (c.kind === "line") mask = maskOf((g) => { pathOf(g, [c.sub]); g.fill("nonzero"); });
+    else { // outlined stroke: the filled ring, its inside filled, then shrunk by half the line width
+      const ring = SB.fillHoles(maskOf((g) => { pathOf(g, c.shape.subs); g.fill("nonzero"); }), w, h);
+      const bg = new Uint8Array(w * h); for (let i = 0; i < bg.length; i++) bg[i] = ring[i] ? 0 : 1;
+      const d2 = SB.edt(bg, w, h, false).d2, r2 = Math.pow((c.thick / 2) * k, 2);
+      mask = new Uint8Array(w * h); for (let i = 0; i < mask.length; i++) mask[i] = d2[i] > r2 ? 1 : 0;
+    }
     // 1. the lines themselves, a little wider than drawn
     const lines = maskOf((g) => {
       for (const o of info.cands) {
@@ -2171,21 +2188,37 @@ const SUP = (() => {
     const img = ctx.getImageData(0, 0, w, h), px = img.data;
     const src = new Uint8Array(w * h);
     let anyLine = false;
-    for (let i = 0; i < src.length; i++) { if (lines[i]) anyLine = true; else src[i] = px[i * 4 + 3] > 0 ? 1 : 0; }
+    // die line pixels take the colour of the nearest solid artwork inside the cut (never the soft outer edge)
+    for (let i = 0; i < src.length; i++) { if (lines[i]) anyLine = true; else src[i] = px[i * 4 + 3] >= 250 && mask[i] ? 1 : 0; }
     if (anyLine) { // fill the line pixels with the nearest artwork
       const near = SB.edt(src, w, h, true).idx;
       for (let i = 0; i < src.length; i++) if (lines[i]) { const s = near[i] * 4, o = i * 4; px[o] = px[s]; px[o + 1] = px[s + 1]; px[o + 2] = px[s + 2]; px[o + 3] = px[s + 3]; }
       ctx.putImageData(img, 0, 0);
     }
-    // 2. the cut shape: inside the centre of the die line
-    let mask;
-    if (c.kind === "trim") mask = maskOf((g) => g.fillRect((R.x0 - x0) * k, (R.y0 - y0) * k, (R.x1 - R.x0) * k, (R.y1 - R.y0) * k));
-    else if (c.kind === "line") mask = maskOf((g) => { pathOf(g, [c.sub]); g.fill("nonzero"); });
-    else { // outlined stroke: the filled ring, its inside filled, then shrunk by half the line width
-      const ring = SB.fillHoles(maskOf((g) => { pathOf(g, c.shape.subs); g.fill("nonzero"); }), w, h);
-      const bg = new Uint8Array(w * h); for (let i = 0; i < bg.length; i++) bg[i] = ring[i] ? 0 : 1;
-      const d2 = SB.edt(bg, w, h, false).d2, r2 = Math.pow((c.thick / 2) * k, 2);
-      mask = new Uint8Array(w * h); for (let i = 0; i < mask.length; i++) mask[i] = d2[i] > r2 ? 1 : 0;
+    // The outer edge of the supplier's artwork is unreliable: partly see-through, darkened, mixed with the die line,
+    // or (for a masked photo) showing junk colours from under the mask. Smeared into the bleed it makes streaks.
+    // So a thin band along that edge is dropped outside the cut and, inside the cut, repainted from the solid
+    // artwork next to it. When the supplier gave a real bleed the band lies outside the cut and nothing printed changes.
+    {
+      const n = w * h, holes = new Uint8Array(n);
+      for (let i = 0; i < n; i++) holes[i] = px[i * 4 + 3] >= 250 ? 0 : 1;
+      const fr = Math.max(2, Math.round(dpi / 100)); // about 1/4 mm
+      const d2 = SB.edt(holes, w, h, false).d2, lim = fr * fr;
+      const good = new Uint8Array(n);
+      let fix = false;
+      for (let i = 0; i < n; i++) {
+        good[i] = !holes[i] && d2[i] > lim ? 1 : 0;
+        if (!good[i]) { if (!mask[i]) px[i * 4 + 3] = 0; else fix = true; }
+      }
+      if (fix) {
+        const near = SB.edt(good, w, h, true).idx, far = 9 * lim;
+        for (let i = 0; i < n; i++) if (mask[i] && !good[i]) {
+          const q = near[i], dx = (q % w) - (i % w), dy = ((q / w) | 0) - ((i / w) | 0);
+          if (dx * dx + dy * dy > far) continue;
+          const s4 = q * 4, o = i * 4; px[o] = px[s4]; px[o + 1] = px[s4 + 1]; px[o + 2] = px[s4 + 2]; px[o + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
     }
     const die = { kind: "pdf", info, ci, mask, dpi, wMm: c.wMm, hMm: c.hMm, label: c.label };
     return { canvas, die };
@@ -2447,6 +2480,7 @@ const SUP = (() => {
 
   /* ---------- processing ---------- */
   function schedule(delay) {
+    if (state.fitting) return;
     clearTimeout(state.timer);
     const px = totalPx(), big = px > BIG;
     state.pending = true; enableButtons();
@@ -3287,11 +3321,61 @@ const SUP = (() => {
 
   let sheetTimer = 0;
   function sheetSoon() {
+    if (state.fitting) return;
     clearTimeout(sheetTimer);
     state.pending = true; enableButtons();
     sheetTimer = setTimeout(renderSheet, 200);
   }
   for (const id of ["smargin", "sgap"]) $(id).addEventListener("input", sheetSoon);
+
+  /* Auto fit: the most stickers per sheet using 180° or 90° rotation. Smaller margins and bleed never fit fewer,
+     so the most possible is found at margin 0 and the smallest bleed; then the roomiest margin and bleed that
+     still reach that count are kept (bleed first, as it matters most for a clean cut). */
+  const FIT_MIN_BLEED_IN = 0.0625;
+  async function autoFit() {
+    if (!state.designs.length || state.fitting) return;
+    const btn = $("autofit"), info = $("sheetinfo");
+    const inU = (v) => (unit() === "in" ? String(v) : String(+(v * 25.4).toFixed(2)));
+    const curIn = (id) => { const v = parseFloat($(id).value); return isFinite(v) ? (unit() === "in" ? v : v / 25.4) : 0; };
+    const startM = curIn("smargin"), startB = curIn("bleed");
+    const bleeds = [...new Set([Math.max(startB, FIT_MIN_BLEED_IN), 0.079, FIT_MIN_BLEED_IN].filter((b) => b >= FIT_MIN_BLEED_IN - 1e-9 && b <= Math.max(startB, FIT_MIN_BLEED_IN) + 1e-9))].sort((a, b) => b - a);
+    const margins = [...new Set([startM, 0.17, 0.1, 0.05, 0].filter((m) => m <= startM + 1e-9))].sort((a, b) => b - a);
+    $("fitmsg").hidden = true;
+    state.fitting = true; btn.disabled = true; clearTimeout(sheetTimer); clearTimeout(state.timer);
+    let tries = 0;
+    const count = async (rot, m, b) => {
+      tries++; btn.textContent = "Trying " + tries + "...";
+      $("rot").value = rot; $("smargin").value = inU(m); $("sgap").value = "0"; $("bleed").value = inU(b); $("arr").value = "nest";
+      await renderSheet();
+      return state.layout && state.layout.fits ? state.layout.count : 0;
+    };
+    let best = null;
+    try {
+      const bMin = bleeds[bleeds.length - 1];
+      for (const rot of ["180", "90"]) {
+        const n = await count(rot, 0, bMin);
+        if (!best || n > best.n) best = { n, rot };
+      }
+      if (best.n > 0) {
+        best.m = 0; best.b = bMin;
+        search: for (const b of bleeds) for (const m of margins) {
+          if (b === bMin && m === 0) break search;
+          for (const rot of best.rot === "180" ? ["180", "90"] : ["90", "180"]) {
+            if ((await count(rot, m, b)) >= best.n) { Object.assign(best, { rot, m, b }); break search; }
+          }
+        }
+      }
+    } finally {
+      state.fitting = false; btn.disabled = false; btn.textContent = "Auto fit: most stickers";
+    }
+    if (!best || !best.n) { $("fitmsg").hidden = false; $("fitmsg").textContent = "Auto fit could not fit any stickers. Try a larger paper."; return; }
+    $("rot").value = best.rot; $("smargin").value = inU(best.m); $("sgap").value = "0"; $("bleed").value = inU(best.b);
+    $("bleed").dispatchEvent(new Event("input"));
+    await renderSheet();
+    const L = (v) => (unit() === "in" ? fmt(v, 4).replace(/\.?0+$/, "") + " in" : fmt(v * 25.4, 2) + " mm");
+    $("fitmsg").hidden = false; $("fitmsg").textContent = ("Auto fit: " + best.n + " stickers per sheet with " + (best.rot === "180" ? "180° only" : "90° steps") + " rotation, margin " + L(best.m) + ", gap 0 and bleed " + L(best.b) + ".");
+  }
+  $("autofit").addEventListener("click", autoFit);
   for (const id of ["paper", "orient", "sdpi", "arr", "rot", "salign", "persheet", "gang"]) $(id).addEventListener("change", sheetSoon);
   $("persheet").addEventListener("change", enableButtons);
   $("sd-all").addEventListener("click", downloadAll);
